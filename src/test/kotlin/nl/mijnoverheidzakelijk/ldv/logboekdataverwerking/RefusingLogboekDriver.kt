@@ -13,6 +13,7 @@ import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.sql.Statement
 import java.util.Properties
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.logging.Logger
 
 /**
@@ -36,8 +37,11 @@ class RefusingLogboekDriverRegistration {
     @Volatile
     var refuseInserts: Boolean = true
 
+    /** The accepted logregels, as the insert parameters by position (4 is `name`, 8 the attributes). */
+    val writtenRows: MutableList<Map<Int, Any?>> = CopyOnWriteArrayList()
+
     fun register(@Observes event: StartupEvent) {
-        DriverManager.registerDriver(RefusingLogboekDriver { refuseInserts })
+        DriverManager.registerDriver(RefusingLogboekDriver({ refuseInserts }, writtenRows::addAll))
     }
 }
 
@@ -47,7 +51,10 @@ class RefusingLogboekDriverRegistration {
  * de schrijfactie" case without a database process. An accepted insert reports one
  * row per batched statement, as a real driver would.
  */
-class RefusingLogboekDriver(private val refuses: () -> Boolean = { true }) : Driver {
+class RefusingLogboekDriver(
+    private val refuses: () -> Boolean = { true },
+    private val onAccepted: (List<Map<Int, Any?>>) -> Unit = {},
+) : Driver {
 
     companion object {
         const val URL_PREFIX: String = "jdbc:logboek-weigert:"
@@ -63,11 +70,17 @@ class RefusingLogboekDriver(private val refuses: () -> Boolean = { true }) : Dri
                 "isValid" -> true
                 "createStatement" -> stub(Statement::class.java) { m, _ -> if (m.name == "execute") true else default(m) }
                 "prepareStatement" -> {
-                    var batched = 0
-                    stub(PreparedStatement::class.java) { m, _ ->
+                    var row = mutableMapOf<Int, Any?>()
+                    val batch = mutableListOf<Map<Int, Any?>>()
+                    stub(PreparedStatement::class.java) { m, args ->
                         when (m.name) {
-                            "addBatch" -> { batched++; null }
-                            "executeBatch" -> if (refuses()) throw SQLException(REFUSAL) else IntArray(batched) { 1 }
+                            "setString", "setLong" -> { row[args!![0] as Int] = args[1]; null }
+                            "addBatch" -> { batch += row; row = mutableMapOf(); null }
+                            "executeBatch" -> {
+                                if (refuses()) throw SQLException(REFUSAL)
+                                onAccepted(batch.toList())
+                                IntArray(batch.size) { 1 }.also { batch.clear() }
+                            }
                             else -> default(m)
                         }
                     }
