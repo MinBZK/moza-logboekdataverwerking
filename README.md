@@ -196,6 +196,40 @@ public class VerzendTaak {
 
 De methode moet via de CDI-proxy worden aangeroepen, dus vanuit een andere bean. Een aanroep binnen dezelfde klasse slaat de interceptors over en schrijft geen logregel. Verwerkt één methode meerdere taken, zet `@ActivateRequestContext` en `@Logboek` dan op de methode die één taak verwerkt.
 
+`@ActivateRequestContext` start alleen een request-context als er nog geen actief is. Onder `@Scheduled` heeft Quarkus er al een geactiveerd voor de hele run; de annotatie hergebruikt die. Taken in dezelfde run delen dan één `LogboekContext`, en een logregel kan de betrokkene van een vorige taak krijgen. Start in dat geval per taak zelf een nieuwe request-context:
+
+```java
+@ApplicationScoped
+public class VerzendScheduler {
+
+    @Inject
+    VerzendTaak verzendTaak;
+
+    @Scheduled(every = "1m")
+    void verwerk() {
+        ManagedContext requestContext = Arc.container().requestContext();
+        InjectableContext.ContextState runContext = requestContext.getStateIfActive();
+        try {
+            for (Taak taak : openstaandeTaken()) {
+                requestContext.deactivate();
+                requestContext.activate();
+                try {
+                    verzendTaak.voerUit(taak);
+                } finally {
+                    requestContext.terminate();
+                }
+            }
+        } finally {
+            if (runContext != null) {
+                requestContext.activate(runContext);
+            }
+        }
+    }
+}
+```
+
+`deactivate()` koppelt de context van de run los zonder hem te beëindigen; na de laatste taak zet `activate(runContext)` hem terug, zodat Quarkus hem zelf kan afsluiten.
+
 ### Uitschakelen tijdens testen
 
 Om de database en OpenTelemetry functionaliteit uit te schakelen tijdens testen, stel je `logboekdataverwerking.enabled=false` in je test configuratie bestand:

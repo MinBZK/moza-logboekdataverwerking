@@ -1,9 +1,11 @@
 package nl.mijnoverheidzakelijk.ldv.logboekdataverwerking
 
+import io.quarkus.arc.Arc
 import io.quarkus.test.junit.QuarkusTest
 import io.restassured.RestAssured.given
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -59,6 +61,26 @@ class LogboekInterceptorBuitenRequestTest {
     }
 
     @Test
+    fun `tasks in one run each get their own betrokkene when a request context is already active`() {
+        onWorkerThread {
+            // As under @Scheduled: Quarkus has activated a request context for the whole run.
+            val requestContext = Arc.container().requestContext()
+            requestContext.activate()
+            try {
+                inNewRequestContext { verwerking.voerUit("111111111") }
+                inNewRequestContext { verwerking.voerUit(null) }
+            } finally {
+                requestContext.terminate()
+            }
+        }
+
+        assertEquals(2, driver.writtenRows.size)
+        val (first, second) = driver.writtenRows.map { it[8] as String }
+        assertTrue(first.contains("111111111"), first)
+        assertFalse(second.contains("111111111"), second)
+    }
+
+    @Test
     fun `inside a REST request the action still adopts the inbound traceparent`() {
         given()
             .header("traceparent", "00-$INBOUND_TRACE_ID-$INBOUND_SPAN_ID-01")
@@ -69,6 +91,23 @@ class LogboekInterceptorBuitenRequestTest {
         val row = driver.writtenRows.single()
         assertEquals(INBOUND_TRACE_ID, row[1])
         assertEquals(INBOUND_SPAN_ID, row[7])
+    }
+
+    /**
+     * Runs [block] in a request context of its own and puts the surrounding one back.
+     * `@ActivateRequestContext` alone reuses a context that is already active.
+     */
+    private fun <T> inNewRequestContext(block: () -> T): T {
+        val requestContext = Arc.container().requestContext()
+        val surrounding = requestContext.stateIfActive
+        requestContext.deactivate()
+        requestContext.activate()
+        try {
+            return block()
+        } finally {
+            requestContext.terminate()
+            surrounding?.let { requestContext.activate(it) }
+        }
     }
 
     private fun <T> onWorkerThread(block: () -> T): T {

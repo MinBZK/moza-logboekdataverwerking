@@ -18,4 +18,14 @@ class BuitenRequestVerwerking {
         logboekContext.dataSubjectType = "bsn"
         return "ok"
     }
+
+    /** One task of a run that handles several; a task without betrokkene sets none. */
+    @ActivateRequestContext
+    @Logboek(name = "taak", processingActivityId = "https://example.org/verwerkingsactiviteiten/taak")
+    fun voerUit(betrokkeneId: String?) {
+        if (betrokkeneId != null) {
+            logboekContext.dataSubjectId = betrokkeneId
+            logboekContext.dataSubjectType = "bsn"
+        }
+    }
 }
