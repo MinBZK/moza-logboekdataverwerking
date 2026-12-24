@@ -25,7 +25,8 @@ import java.util.logging.Logger
  *
  * It extracts an existing trace context from inbound HTTP headers
  * (if present) using the W3C Trace Context format and enriches the span with Logboek
- * attributes before ending it.
+ * attributes before ending it. Outside a REST request (worker, scheduler) there are
+ * no headers and the action starts from the current OpenTelemetry context.
  *
  * Priority [Interceptor.Priority.APPLICATION] runs the interceptor inside the
  * Quarkus `@Transactional` (`PLATFORM_BEFORE + 200`), security (`+ 150`) and
@@ -119,7 +120,7 @@ class LogboekInterceptor {
         val traceContext = if (nestedInTrace) {
             currentContext
         } else {
-            W3CTraceContextPropagator.getInstance().extract(currentContext, headers, HttpHeadersGetter())
+            inboundTraceContext(currentContext)
         }
 
         val annotation = context.method.getAnnotation(Logboek::class.java)
@@ -202,6 +203,18 @@ class LogboekInterceptor {
             }
         }
     }
+
+    /**
+     * The context with the inbound `traceparent` applied. Outside a REST request the
+     * [HttpHeaders] proxy throws [IllegalStateException]; there is then no inbound
+     * trace to adopt and [current] is returned as is.
+     */
+    private fun inboundTraceContext(current: io.opentelemetry.context.Context): io.opentelemetry.context.Context =
+        try {
+            W3CTraceContextPropagator.getInstance().extract(current, headers, HttpHeadersGetter())
+        } catch (_: IllegalStateException) {
+            current
+        }
 
     /**
      * Warns once per method when `@Logboek` is combined with `@CacheResult`: the cache

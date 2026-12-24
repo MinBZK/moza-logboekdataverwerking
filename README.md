@@ -171,6 +171,65 @@ public Response test() {
     return Response.ok("Hello world").build();
 }
 ```
+### Gebruik buiten een REST-request
+
+`@Logboek` werkt ook op een methode die een worker of scheduler aanroept, buiten een REST-request. Er is dan geen inkomende `traceparent`: de actie start vanuit de huidige OpenTelemetry-context en wordt een root-actie, of hangt onder een context die de aanroeper zelf heeft gezet.
+
+`LogboekContext` is `@RequestScoped`. Buiten een REST-request activeer je daarom zelf een request-context, per verwerking, zodat elke taak een eigen context en een eigen betrokkene heeft:
+
+```java
+@ApplicationScoped
+public class VerzendTaak {
+
+    @Inject
+    LogboekContext logboekContext;
+
+    @ActivateRequestContext
+    @Logboek(name = "verzenden", processingActivityId = "4321")
+    public void voerUit(Taak taak) {
+        logboekContext.setDataSubjectId(taak.betrokkeneId());
+        logboekContext.setDataSubjectType("BSN");
+        // ...
+    }
+}
+```
+
+De methode moet via de CDI-proxy worden aangeroepen, dus vanuit een andere bean. Een aanroep binnen dezelfde klasse slaat de interceptors over en schrijft geen logregel. Verwerkt één methode meerdere taken, zet `@ActivateRequestContext` en `@Logboek` dan op de methode die één taak verwerkt.
+
+`@ActivateRequestContext` start alleen een request-context als er nog geen actief is. Onder `@Scheduled` heeft Quarkus er al een geactiveerd voor de hele run; de annotatie hergebruikt die. Taken in dezelfde run delen dan één `LogboekContext`, en een logregel kan de betrokkene van een vorige taak krijgen. Start in dat geval per taak zelf een nieuwe request-context:
+
+```java
+@ApplicationScoped
+public class VerzendScheduler {
+
+    @Inject
+    VerzendTaak verzendTaak;
+
+    @Scheduled(every = "1m")
+    void verwerk() {
+        ManagedContext requestContext = Arc.container().requestContext();
+        InjectableContext.ContextState runContext = requestContext.getStateIfActive();
+        try {
+            for (Taak taak : openstaandeTaken()) {
+                requestContext.deactivate();
+                requestContext.activate();
+                try {
+                    verzendTaak.voerUit(taak);
+                } finally {
+                    requestContext.terminate();
+                }
+            }
+        } finally {
+            if (runContext != null) {
+                requestContext.activate(runContext);
+            }
+        }
+    }
+}
+```
+
+`deactivate()` koppelt de context van de run los zonder hem te beëindigen; na de laatste taak zet `activate(runContext)` hem terug, zodat Quarkus hem zelf kan afsluiten.
+
 ### Uitschakelen tijdens testen
 
 Om de database en OpenTelemetry functionaliteit uit te schakelen tijdens testen, stel je `logboekdataverwerking.enabled=false` in je test configuratie bestand:
